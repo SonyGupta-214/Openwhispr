@@ -2670,6 +2670,7 @@ declare global {
           language?: string;
           localCleanupPrompt?: string;
           keepLocalModelLoaded: boolean;
+          unloadTranscriptionModelWhenIdle?: boolean;
           policySettled: boolean;
         }
       ) => Promise<void>;
