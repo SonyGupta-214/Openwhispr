@@ -13,6 +13,10 @@ protocol DirectCapture: AnyObject {
   var onAudio: ((Data, Float) -> Void)? { get set }
   /// Capture ended; "stopped" when `stop()` asked for it.
   var onEnded: ((String) -> Void)? { get set }
+  /// Starts spinning up the microphone ahead of `start()` (e.g. on touch-down).
+  func prewarm()
+  /// Drops an unclaimed `prewarm()` when the touch cancels or lifts outside.
+  func cancelPrewarm()
   func start()
   func stop()
   /// Stops capture and resets the underlying audio session/web view after a capture failure.
@@ -20,6 +24,8 @@ protocol DirectCapture: AnyObject {
 }
 
 extension DirectCapture {
+  func prewarm() {}
+  func cancelPrewarm() {}
   func reset() { stop() }
 }
 
@@ -95,8 +101,15 @@ struct DirectDependencies {
 final class DirectDictation {
   static let takeCap: TimeInterval = 300
 
+  /// True while `.starting` is waiting on a Bluetooth audio route (AirPods / HFP), which can take
+  /// ~1.5-2 s to connect before the headset mic transmits audio.
+  private(set) var isStartingOverBluetooth = false
+
   private(set) var state: DirectDictationState = .idle {
-    didSet { if state != oldValue { onStateChange?(state) } }
+    didSet {
+      if state != .starting { isStartingOverBluetooth = false }
+      if state != oldValue { onStateChange?(state) }
+    }
   }
 
   var readDocumentID: (() -> UUID?)?
@@ -185,6 +198,8 @@ final class DirectDictation {
     var contextBefore: String?
     var writer: PcmFileWriter?
     var meter = SpeechActivityMeter()
+    var hasLiveSignal = false
+    var startedAtMs: Int64 = 0
     var attempt = 0
     var durationMs = 0
     /// Set for a spoken instruction: its text goes to the assistant and is never typed.
@@ -205,6 +220,11 @@ final class DirectDictation {
   /// Bounds a capture-unavailable refusal so a transient WebKit audio failure falls back to the
   /// app right away, then retries later on a fresh WKWebView without needing a process restart.
   static let captureRefusalWindowMs: Int64 = 5 * 60 * 1000
+  /// How long a built-in/wired mic confirm tap during `.starting` is treated as a quick
+  /// accidental double-tap. Past it the web view is rebuilt in case the session is wedged, but
+  /// the path stays on: a cold WKWebView can take this long, and only the start timer and the
+  /// page's own watchdog know capture is unavailable.
+  static let quickStartConfirmWindowMs: Int64 = 700
 
   private let deps: DirectDependencies
   private var job: Job?
@@ -297,6 +317,24 @@ final class DirectDictation {
   /// the same keyboard session must find the microphone ready.
   var isEligibleIgnoringTranslation: Bool { eligibleContext() != nil }
 
+  /// Starts warming the microphone on touch-down so hardware spin-up overlaps the user's tap.
+  func prepareCapture() {
+    switch state {
+    case .idle, .failed: break
+    default: return
+    }
+    guard job == nil, generation == nil, !deps.isMeetingRecording(), readDocumentID?() != nil,
+      !DirectAudioRoute.hasBluetoothPort(deps.readRoutePortTypes()),
+      newTakeContext() != nil
+    else { return }
+    deps.capture.prewarm()
+  }
+
+  func cancelPreparedCapture() {
+    guard job == nil else { return }
+    deps.capture.cancelPrewarm()
+  }
+
   func start() {
     switch state {
     case .idle, .failed: break
@@ -305,7 +343,10 @@ final class DirectDictation {
     // The target is the one the gate checked: one picked mid-take applies to the next dictation.
     // Re-checked here, not only by the pill: a meeting may have started since it was drawn.
     guard job == nil, !deps.isMeetingRecording(), let documentID = readDocumentID?(), let (config, eligible, translation) = newTakeContext()
-    else { return }
+    else {
+      deps.capture.cancelPrewarm()
+      return
+    }
     let jobId = deps.makeJobId()
     let tone = deps.readTone()
     let engine: JobEngine
@@ -344,7 +385,7 @@ final class DirectDictation {
       nextToken += 1
       job = Job(
         token: nextToken, jobId: jobId, config: config, engine: engine, documentID: documentID,
-        contextBefore: readContextBefore?(), writer: writer, assistant: assistant
+        contextBefore: readContextBefore?(), writer: writer, startedAtMs: deps.store.now(), assistant: assistant
       )
       // A dictation waiting for its place gives way to a newer dictation, not to an instruction.
       if assistant == nil {
@@ -352,13 +393,16 @@ final class DirectDictation {
         suspendedTake = nil
       }
     } catch {
+      deps.capture.cancelPrewarm()
       deps.store.cancel(jobId: jobId)
       state = .failed(.tryAgain)
       return
     }
+    let portTypes = deps.readRoutePortTypes()
+    isStartingOverBluetooth = DirectAudioRoute.hasBluetoothPort(portTypes)
     state = .starting
     let token = nextToken
-    let startTimeout = DirectAudioRoute.startTimeout(portTypes: deps.readRoutePortTypes())
+    let startTimeout = DirectAudioRoute.startTimeout(portTypes: portTypes)
     startTimer = deps.scheduler.after(startTimeout) { [weak self] in
       guard self?.job?.token == token else { return }
       self?.onCaptureLog?("start timeout after \(Int(startTimeout))s")
@@ -368,10 +412,29 @@ final class DirectDictation {
   }
 
   func confirm() {
+    if state == .starting, let current = job {
+      let isStuck = isStuckStarting(current)
+      if isStuck { onCaptureLog?("confirm while stuck starting") }
+      discardCaptureJob(current, resetCapture: isStuck)
+      if current.assistant != nil, case let .cloud(context) = current.engine {
+        rememberHiddenAssistantFailure(.noSpeech, context: context)
+      }
+      state = .failed(.noSpeech)
+      return
+    }
     finishRecording(upload: true)
   }
 
+  private func isStuckStarting(_ current: Job) -> Bool {
+    !isStartingOverBluetooth
+      && max(0, deps.store.now() - current.startedAtMs) >= Self.quickStartConfirmWindowMs
+  }
+
   func cancel() {
+    cancelInternal(resetCapture: false)
+  }
+
+  private func cancelInternal(resetCapture: Bool) {
     let wasCapturing = state == .starting || state == .recording
     cancelTimers()
     inFlight?.cancel()
@@ -380,7 +443,11 @@ final class DirectDictation {
     job = nil
     generation = nil
     pendingAssistantFailure = nil
-    if wasCapturing { deps.capture.stop() }
+    if wasCapturing {
+      if resetCapture { deps.capture.reset() } else { deps.capture.stop() }
+    } else {
+      deps.capture.cancelPrewarm()
+    }
     if let current {
       current.writer?.close()
       deps.store.cancel(jobId: current.jobId)
@@ -394,10 +461,17 @@ final class DirectDictation {
   /// as a dictation to type.
   func keyboardWillDisappear() {
     keyboardVisible = false
+    if job == nil { deps.capture.cancelPrewarm() }
     switch state {
-    case .starting: cancel()
+    case .starting:
+      cancelInternal(resetCapture: job.map(isStuckStarting) ?? false)
     case .recording:
-      if job?.assistant != nil { cancel() } else { finishRecording(upload: false) }
+      if job?.assistant != nil {
+        let isDead = (job?.writer?.durationMs ?? 0) == 0 || !(job?.hasLiveSignal ?? false)
+        cancelInternal(resetCapture: isDead)
+      } else {
+        finishRecording(upload: false)
+      }
     default: break
     }
   }
@@ -626,6 +700,7 @@ final class DirectDictation {
     guard state == .recording, job != nil else { return }
     try? job?.writer?.append(data)
     job?.meter.add(data)
+    if rms > 0 { job?.hasLiveSignal = true }
     onLevel?(directMeterLevel(rms: rms * DirectGain.displayBoost))
   }
 
@@ -639,8 +714,8 @@ final class DirectDictation {
     case .recording:
       let capturedMs = job?.writer?.durationMs ?? 0
       onCaptureLog?("ended state=\(state) ms=\(capturedMs) reason=\(reason)")
-      let gain = DirectGain.factor(peakSample: job?.writer?.peakSample ?? 0)
-      let hasSpeech = capturedMs > 0 && !(job?.meter.result(gain: gain).noSpeechLikely ?? true)
+      let gain = DirectGain.factor(peakSample: job?.meter.representativePeakSample() ?? 0)
+      let hasSpeech = capturedMs > 0 && (job?.hasLiveSignal ?? false) && !(job?.meter.result(gain: gain).noSpeechLikely ?? true)
       // Unexpected capture death without usable speech (0 ms, < 250 ms, or dead/silent buffers)
       // is a broken capture session, not user silence: trip the fallback rather than loop on "No speech".
       if hasSpeech {
@@ -652,14 +727,18 @@ final class DirectDictation {
     }
   }
 
+  private func discardCaptureJob(_ current: Job, resetCapture: Bool) {
+    cancelTimers()
+    job = nil
+    if resetCapture { deps.capture.reset() } else { deps.capture.stop() }
+    current.writer?.close()
+    deps.store.cancel(jobId: current.jobId)
+  }
+
   private func captureUnavailable() {
     guard (state == .starting || state == .recording), let current = job else { return }
     if case let .cloud(context) = current.engine, !validateInstruction(context) { return }
-    cancelTimers()
-    job = nil
-    deps.capture.reset()
-    current.writer?.close()
-    deps.store.cancel(jobId: current.jobId)
+    discardCaptureJob(current, resetCapture: true)
     pathRefusal = routeBlock(config: current.config, failure: .captureUnavailable)
     state = .failed(.captureUnavailable)
   }
@@ -668,16 +747,29 @@ final class DirectDictation {
   /// transcriber instead.
   private func finishRecording(upload shouldUpload: Bool) {
     guard state == .recording, var current = job else { return }
+    let capturedMs = current.writer?.durationMs ?? 0
+    // Zero frames or exclusively zero-RMS buffers means the capture pipeline produced digital
+    // silence (never real mic ADC noise): reset capture and fall back instead of looping on "No speech".
+    if capturedMs == 0 || !current.hasLiveSignal {
+      onCaptureLog?("dead capture on finish ms=\(capturedMs) upload=\(shouldUpload)")
+      if shouldUpload {
+        captureUnavailable()
+      } else {
+        discardCaptureJob(current, resetCapture: true)
+        state = .idle
+      }
+      return
+    }
     cancelTimers()
     deps.capture.stop()
     current.writer?.close()
-    current.durationMs = current.writer?.durationMs ?? 0
+    current.durationMs = capturedMs
     let store = deps.store
     let jobId = current.jobId
 
-    let gain = DirectGain.factor(peakSample: current.writer?.peakSample ?? 0)
+    let gain = DirectGain.factor(peakSample: current.meter.representativePeakSample())
     let activity = current.meter.result(gain: gain)
-    if current.durationMs == 0 || activity.noSpeechLikely {
+    if activity.noSpeechLikely {
       store.cancel(jobId: jobId)
       job = nil
       state = shouldUpload ? .failed(.noSpeech) : .idle
@@ -1053,6 +1145,7 @@ final class DirectDictation {
     guard job == nil, generation == nil, let (config, cookie, assistant) = assistContext(forCapture: false) else { return .tryAgain }
     guard let session = liveSession(sessionId, owner: AssistantOwner(config, cookie)) else { return .sessionExpired }
     pendingAssistantFailure = nil
+    deps.capture.cancelPrewarm()
     let context = DirectRequestContext(
       config: config, jobId: deps.makeJobId(), tone: "default", cookie: cookie, translationTarget: nil,
       translationLabel: nil, isAssistantInstruction: true
