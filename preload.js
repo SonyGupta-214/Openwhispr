@@ -615,6 +615,21 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getSpeakerProfiles: () => ipcRenderer.invoke("get-speaker-profiles"),
   attachSpeakerEmail: (profileId, email) =>
     ipcRenderer.invoke("attach-speaker-email", profileId, email),
+  mergeNoteSpeakers: (
+    noteId,
+    sourceSpeakerId,
+    targetSpeakerId,
+    targetDisplayName,
+    targetProfileId
+  ) =>
+    ipcRenderer.invoke(
+      "merge-note-speakers",
+      noteId,
+      sourceSpeakerId,
+      targetSpeakerId,
+      targetDisplayName,
+      targetProfileId
+    ),
   saveNoteSpeakerEmbeddings: (noteId, embeddings) =>
     ipcRenderer.invoke("save-note-speaker-embeddings", noteId, embeddings),
 

@@ -127,6 +127,8 @@ export interface NoteRecordingProviderModel {
 export interface NoteRecordingProvider {
   id: string;
   name: string;
+  model?: string;
+  defaultModel?: string;
   models: NoteRecordingProviderModel[];
 }
 
@@ -4217,6 +4219,7 @@ declare global {
         model?: string;
         sarvamMode?: SarvamMode;
         language?: string;
+        keyterms?: string[];
       }) => Promise<{ success: boolean; alreadyPrepared?: boolean } & PolicyFailureMetadata>;
       meetingTranscriptionStart?: (options: {
         enterpriseSetupMode?: ManagedEnterpriseRequestContext["setupMode"];
@@ -4230,6 +4233,7 @@ declare global {
         model?: string;
         sarvamMode?: SarvamMode;
         language?: string;
+        keyterms?: string[];
         noteId?: number | null;
         sessionId: string;
         autoEndEligible: boolean;
@@ -4447,6 +4451,13 @@ declare global {
           sample_count: number;
         };
       }>;
+      mergeNoteSpeakers?: (
+        noteId: number,
+        sourceSpeakerId: string,
+        targetSpeakerId: string,
+        targetDisplayName?: string | null,
+        targetProfileId?: number | null
+      ) => Promise<{ success: boolean; profileId?: number | null; error?: string }>;
       saveNoteSpeakerEmbeddings?: (
         noteId: number,
         embeddings: Record<string, number[]>

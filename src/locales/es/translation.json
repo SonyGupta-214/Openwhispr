@@ -4700,7 +4700,31 @@
         "incAria": "Aumentar número de participantes esperados",
         "decAria": "Disminuir número de participantes esperados"
       },
-      "consentNotice": "Pide siempre consentimiento al grabar a otras personas"
+      "consentNotice": "Pide siempre consentimiento al grabar a otras personas",
+      "rosterTitle": "Interlocutores",
+      "unmappedCount": "{{count}} sin nombre",
+      "turnCount_one": "{{count}} intervención",
+      "turnCount_other": "{{count}} intervenciones",
+      "firstAt": "primera vez en {{time}}",
+      "confirmSuggestion": "Confirmar {{name}}",
+      "dismissSuggestion": "Descartar sugerencia",
+      "scopeAria": "Aplicar etiqueta de interlocutor a",
+      "scopeAllTurns": "Las {{count}} intervenciones",
+      "scopeThisTurn": "Solo esta intervención",
+      "mergeWith": "Combinar con…",
+      "splitTurnAction": "Dividir esta intervención…",
+      "splitShort": "Dividir",
+      "splitTurnTitle": "Dividir intervención",
+      "splitPointLabel": "Dividir después de",
+      "splitSecondSpeaker": "Segundo interlocutor",
+      "splitAssignSecondTo": "Asignar segunda parte a",
+      "splitOtherSpeaker": "Otro…",
+      "splitConfirm": "Dividir intervención",
+      "waitingForSpeakersBeforeSummary": "Esperando las etiquetas de interlocutores antes de generar el resumen…",
+      "generateNow": "Generar ahora",
+      "summaryOutOfSyncBanner": "Nombres de interlocutores actualizados",
+      "updateSummaryAction": "Actualizar resumen",
+      "regenerateSummaryAction": "Regenerar"
     },
     "overview": {
       "subtitle": {

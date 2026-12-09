@@ -479,6 +479,8 @@ class OpenAIRealtimeStreaming {
           if (event.item_id) {
             this.itemTimings.delete(event.item_id);
             this.openSpeechItems.delete(event.item_id);
+          } else if (this._unkeyedSpeechStarts.length > 0) {
+            this._unkeyedSpeechStarts.shift();
           }
           this.pendingTranscriptions.delete(event.item_id);
           this._onTurnSettled?.();
@@ -489,6 +491,9 @@ class OpenAIRealtimeStreaming {
           const startedAt = this._audioOffsetToEpochMs(event.audio_start_ms) ?? Date.now();
           this.speechStartedAt = startedAt;
           if (event.item_id) {
+            if (!this.itemTimings.has(event.item_id) && this.itemTimings.size >= 64) {
+              this.itemTimings.delete(this.itemTimings.keys().next().value);
+            }
             const existing = this.itemTimings.get(event.item_id);
             this.itemTimings.set(event.item_id, {
               startTime: startedAt,
@@ -496,6 +501,7 @@ class OpenAIRealtimeStreaming {
             });
             this.openSpeechItems.add(event.item_id);
           } else {
+            if (this._unkeyedSpeechStarts.length >= 64) this._unkeyedSpeechStarts.shift();
             this._unkeyedSpeechStarts.push(startedAt);
           }
           this.speechStartedCount++;
@@ -510,6 +516,15 @@ class OpenAIRealtimeStreaming {
           this.serverAcksCommits = true;
           if (event.item_id) {
             this.pendingTranscriptions.add(event.item_id);
+            if (!this.itemTimings.has(event.item_id) && this._unkeyedSpeechStarts.length > 0) {
+              if (this.itemTimings.size >= 64) {
+                this.itemTimings.delete(this.itemTimings.keys().next().value);
+              }
+              this.itemTimings.set(event.item_id, {
+                startTime: this._unkeyedSpeechStarts.shift(),
+                endTime: null,
+              });
+            }
             this.openSpeechItems.delete(event.item_id);
           } else {
             this.openSpeechItems.clear();
@@ -1020,6 +1035,10 @@ class OpenAIRealtimeStreaming {
     this.isConnected = false;
     this.isConnecting = false;
     this.bufferingAudio = false;
+    this.speechStartedAt = null;
+    this.itemTimings.clear();
+    this.openSpeechItems.clear();
+    this._unkeyedSpeechStarts = [];
   }
 }
 

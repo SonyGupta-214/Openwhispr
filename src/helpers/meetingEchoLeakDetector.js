@@ -1,8 +1,4 @@
-const {
-  pcm16ToFloat32,
-  MEETING_MIC_ACTIVITY_RMS,
-  MEETING_SYSTEM_ACTIVITY_RMS,
-} = require("../utils/audioUtils");
+const { MEETING_MIC_ACTIVITY_RMS, MEETING_SYSTEM_ACTIVITY_RMS } = require("../utils/audioUtils");
 
 const SAMPLE_RATE = 24000;
 const MAX_SYSTEM_HISTORY_MS = 6000;
@@ -10,6 +6,17 @@ const MAX_MIC_HISTORY_MS = 12000;
 const MIN_RMS = MEETING_MIC_ACTIVITY_RMS;
 const MIN_SYSTEM_RMS = MEETING_SYSTEM_ACTIVITY_RMS;
 const MAX_LAG_MS = 500;
+const ENVELOPE_FRAME_SAMPLES = 120;
+const MAX_SYSTEM_SAMPLES = Math.ceil(((MAX_SYSTEM_HISTORY_MS + MAX_LAG_MS) / 1000) * SAMPLE_RATE);
+const MAX_SYSTEM_ENVELOPE_FRAMES = Math.ceil((MAX_SYSTEM_HISTORY_MS + MAX_LAG_MS) / 5);
+const MAX_MIC_ENVELOPE_FRAMES = 80;
+const MIN_ENVELOPE_CORR_FRAMES = 48;
+const ENVELOPE_MODULATION_CV_MIN = 0.12;
+const ENVELOPE_GAP_RESET_MS = 250;
+const STALE_SYSTEM_RING_MS = 1000;
+const BLEED_RECENT_WINDOW_MS = 30_000;
+const CLEAN_SYSTEM_SPEECH_CLEAR_MS = 15_000;
+const SYSTEM_PROBE_MIN_MS = 1500;
 const COARSE_DOWNSAMPLE = 4;
 const FINE_REFINE_RADIUS_SAMPLES = 8;
 const TOP_COARSE_CANDIDATES = 3;
@@ -39,17 +46,17 @@ const DOUBLE_TALK_EXPLAINED = 0.3;
 const DOUBLE_TALK_RESIDUAL = 0.2;
 const DOUBLE_TALK_MIC_TO_SYSTEM_RATIO = 1.16;
 
-function computeRms(samples) {
-  if (!samples.length) {
+function computeRms(samples, length = samples.length) {
+  if (!length) {
     return 0;
   }
 
   let sumSq = 0;
-  for (let i = 0; i < samples.length; i += 1) {
+  for (let i = 0; i < length; i += 1) {
     sumSq += samples[i] * samples[i];
   }
 
-  return Math.sqrt(sumSq / samples.length);
+  return Math.sqrt(sumSq / length);
 }
 
 function downsample4x(samples) {
@@ -66,11 +73,137 @@ class MeetingEchoLeakDetector {
   constructor() {
     this.systemHistory = [];
     this.micHistory = [];
+    // Pre-allocated ring buffers avoid per-chunk Float32Array allocations.
+    this._systemPcmRing = new Float32Array(MAX_SYSTEM_SAMPLES);
+    this._systemPcmWritePos = 0;
+    this._systemPcmCount = 0;
+    this._systemEnvRing = new Float32Array(MAX_SYSTEM_ENVELOPE_FRAMES);
+    this._systemEnvWritePos = 0;
+    this._systemEnvCount = 0;
+    this._systemEnvCarrySumSq = 0;
+    this._systemEnvCarryCount = 0;
+    this._lastSystemChunkEndMs = null;
+    this._micEnvRing = new Float32Array(MAX_MIC_ENVELOPE_FRAMES);
+    this._micEnvWritePos = 0;
+    this._micEnvCount = 0;
+    this._micEnvCarrySumSq = 0;
+    this._micEnvCarryCount = 0;
+    this._lastMicChunkEndMs = null;
+    this._scratchSamples = new Float32Array(4096);
+    this._scratchSystemWindow = new Float32Array(0);
+    this._scratchMicEnv = new Float32Array(MAX_MIC_ENVELOPE_FRAMES);
+    this._scratchSysEnv = new Float32Array(MAX_MIC_ENVELOPE_FRAMES);
+    this.lastBleedObservedAtMs = null;
+    this.cleanSystemSpeechSinceBleedMs = 0;
+    this._doubleTalkStreak = 0;
+    this.cumulativeSystemSpeechMs = 0;
+  }
+
+  _resetSystemRings() {
+    this._systemPcmWritePos = 0;
+    this._systemPcmCount = 0;
+    this._systemEnvWritePos = 0;
+    this._systemEnvCount = 0;
+    this._systemEnvCarrySumSq = 0;
+    this._systemEnvCarryCount = 0;
   }
 
   reset() {
     this.systemHistory = [];
     this.micHistory = [];
+    this._resetSystemRings();
+    this._lastSystemChunkEndMs = null;
+    this._micEnvWritePos = 0;
+    this._micEnvCount = 0;
+    this._micEnvCarrySumSq = 0;
+    this._micEnvCarryCount = 0;
+    this._lastMicChunkEndMs = null;
+    this.lastBleedObservedAtMs = null;
+    this.cleanSystemSpeechSinceBleedMs = 0;
+    this._doubleTalkStreak = 0;
+    this.cumulativeSystemSpeechMs = 0;
+  }
+
+  hasRecentBleed(nowMs = Date.now(), windowMs = BLEED_RECENT_WINDOW_MS) {
+    if (this.lastBleedObservedAtMs === null) return false;
+    if (nowMs - this.lastBleedObservedAtMs > windowMs) return false;
+    if (
+      nowMs - this.lastBleedObservedAtMs > 2000 &&
+      this.cleanSystemSpeechSinceBleedMs >= CLEAN_SYSTEM_SPEECH_CLEAR_MS
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  hasProbedSystemAudio(minMs = SYSTEM_PROBE_MIN_MS) {
+    return this.cumulativeSystemSpeechMs >= minMs;
+  }
+
+  _decodePcm16IntoScratch(buffer) {
+    const sampleCount = buffer.length >> 1;
+    if (sampleCount <= 0) return 0;
+    if (this._scratchSamples.length < sampleCount) {
+      this._scratchSamples = new Float32Array(sampleCount);
+    }
+    const out = this._scratchSamples;
+    for (let i = 0; i < sampleCount; i += 1) {
+      out[i] = buffer.readInt16LE(i * 2) / 32768;
+    }
+    return sampleCount;
+  }
+
+  _appendSystemPcm(samples, count) {
+    const ring = this._systemPcmRing;
+    const cap = ring.length;
+    if (count >= cap) {
+      ring.set(samples.subarray(count - cap, count), 0);
+      this._systemPcmWritePos = 0;
+      this._systemPcmCount = cap;
+      return;
+    }
+    const firstPart = Math.min(count, cap - this._systemPcmWritePos);
+    ring.set(samples.subarray(0, firstPart), this._systemPcmWritePos);
+    if (firstPart < count) {
+      ring.set(samples.subarray(firstPart, count), 0);
+    }
+    this._systemPcmWritePos = (this._systemPcmWritePos + count) % cap;
+    this._systemPcmCount = Math.min(cap, this._systemPcmCount + count);
+  }
+
+  _appendEnvelopeFrames(samples, count, target) {
+    const isSystem = target === "system";
+    const ring = isSystem ? this._systemEnvRing : this._micEnvRing;
+    const cap = ring.length;
+    let writePos = isSystem ? this._systemEnvWritePos : this._micEnvWritePos;
+    let envCount = isSystem ? this._systemEnvCount : this._micEnvCount;
+    let carrySumSq = isSystem ? this._systemEnvCarrySumSq : this._micEnvCarrySumSq;
+    let carryCount = isSystem ? this._systemEnvCarryCount : this._micEnvCarryCount;
+
+    for (let i = 0; i < count; i += 1) {
+      const s = samples[i];
+      carrySumSq += s * s;
+      carryCount += 1;
+      if (carryCount === ENVELOPE_FRAME_SAMPLES) {
+        ring[writePos] = Math.sqrt(carrySumSq / ENVELOPE_FRAME_SAMPLES);
+        writePos = (writePos + 1) % cap;
+        if (envCount < cap) envCount += 1;
+        carrySumSq = 0;
+        carryCount = 0;
+      }
+    }
+
+    if (isSystem) {
+      this._systemEnvWritePos = writePos;
+      this._systemEnvCount = envCount;
+      this._systemEnvCarrySumSq = carrySumSq;
+      this._systemEnvCarryCount = carryCount;
+    } else {
+      this._micEnvWritePos = writePos;
+      this._micEnvCount = envCount;
+      this._micEnvCarrySumSq = carrySumSq;
+      this._micEnvCarryCount = carryCount;
+    }
   }
 
   recordSystemChunk(buffer, timestampMs = Date.now()) {
@@ -78,16 +211,35 @@ class MeetingEchoLeakDetector {
       return;
     }
 
-    const samples = pcm16ToFloat32(buffer);
-    if (!samples.length) {
+    const sampleCount = this._decodePcm16IntoScratch(buffer);
+    if (!sampleCount) {
       return;
+    }
+
+    const samples = this._scratchSamples;
+    const rms = computeRms(samples, sampleCount);
+    const durationMs = (sampleCount / SAMPLE_RATE) * 1000;
+
+    if (
+      this._lastSystemChunkEndMs !== null &&
+      Math.abs(timestampMs - this._lastSystemChunkEndMs) > ENVELOPE_GAP_RESET_MS
+    ) {
+      this._resetSystemRings();
+    }
+    this._appendSystemPcm(samples, sampleCount);
+    this._appendEnvelopeFrames(samples, sampleCount, "system");
+    this._lastSystemChunkEndMs = timestampMs + durationMs;
+    if (rms >= MIN_SYSTEM_RMS) {
+      this.cumulativeSystemSpeechMs += durationMs;
+      if (this.lastBleedObservedAtMs !== null) {
+        this.cleanSystemSpeechSinceBleedMs += durationMs;
+      }
     }
 
     this.systemHistory.push({
       timestampMs,
-      samples,
-      durationMs: (samples.length / SAMPLE_RATE) * 1000,
-      rms: computeRms(samples),
+      durationMs,
+      rms,
     });
 
     this._trimHistory(timestampMs);
@@ -98,15 +250,30 @@ class MeetingEchoLeakDetector {
       return null;
     }
 
-    const samples = pcm16ToFloat32(buffer);
-    if (!samples.length) {
+    const sampleCount = this._decodePcm16IntoScratch(buffer);
+    if (!sampleCount) {
       return null;
     }
 
-    const rms = computeRms(samples);
+    const samples = this._scratchSamples;
+    const rms = computeRms(samples, sampleCount);
+    const durationMs = (sampleCount / SAMPLE_RATE) * 1000;
+
+    if (
+      this._lastMicChunkEndMs !== null &&
+      Math.abs(timestampMs - this._lastMicChunkEndMs) > ENVELOPE_GAP_RESET_MS
+    ) {
+      this._micEnvWritePos = 0;
+      this._micEnvCount = 0;
+      this._micEnvCarrySumSq = 0;
+      this._micEnvCarryCount = 0;
+    }
+    this._appendEnvelopeFrames(samples, sampleCount, "mic");
+    this._lastMicChunkEndMs = timestampMs + durationMs;
+
     const analysis = {
       timestampMs,
-      durationMs: (samples.length / SAMPLE_RATE) * 1000,
+      durationMs,
       rms,
       correlation: 0,
       residualRatio: 1,
@@ -123,29 +290,199 @@ class MeetingEchoLeakDetector {
       return analysis;
     }
 
-    const systemHistoryWindow = this._getSystemWindow();
+    if (
+      this._lastSystemChunkEndMs !== null &&
+      timestampMs - this._lastSystemChunkEndMs > STALE_SYSTEM_RING_MS
+    ) {
+      this._resetSystemRings();
+    }
+
     const maxLagSamples = this._maxLagSamples();
-    if (systemHistoryWindow.length < samples.length + maxLagSamples) {
+    if (this._systemPcmCount < sampleCount + maxLagSamples) {
       analysis.state = "awaiting_reference";
       this.micHistory.push(analysis);
       this._trimHistory(timestampMs);
       return analysis;
     }
 
-    const energyMic = this._computeEnergy(samples);
+    const metrics =
+      this._correlateEnvelope() ?? this._correlateRawPcmRing(samples, sampleCount, maxLagSamples);
+
+    analysis.correlation = metrics.bestCorr;
+    analysis.residualRatio = metrics.bestResidualRatio;
+    analysis.explainedRatio = metrics.bestExplainedRatio;
+    analysis.systemRms = metrics.bestSystemRms;
+    analysis.micToSystemRatio =
+      metrics.bestSystemRms > 0 ? metrics.micRms / metrics.bestSystemRms : null;
+    analysis.state = this._resolveState(analysis);
+
+    if (analysis.state === "suspected_render_bleed") {
+      this._doubleTalkStreak = 0;
+      this.lastBleedObservedAtMs = timestampMs;
+      this.cleanSystemSpeechSinceBleedMs = 0;
+    } else if (analysis.state === "double_talk") {
+      this._doubleTalkStreak += 1;
+      if (this._doubleTalkStreak >= 3) {
+        this.lastBleedObservedAtMs = timestampMs;
+        this.cleanSystemSpeechSinceBleedMs = 0;
+      }
+    } else {
+      this._doubleTalkStreak = 0;
+    }
+
+    this.micHistory.push(analysis);
+    this._trimHistory(timestampMs);
+    analysis.shouldMute = this.shouldMuteMicChunk(analysis, timestampMs);
+    return analysis;
+  }
+
+  _correlateEnvelope() {
+    const micFrames = this._micEnvCount;
+    const maxLagFrames = Math.round(MAX_LAG_MS / 5);
+    if (micFrames < MIN_ENVELOPE_CORR_FRAMES || this._systemEnvCount < micFrames + maxLagFrames) {
+      return null;
+    }
+
+    const micRing = this._micEnvRing;
+    const micCap = micRing.length;
+    const micStart = (this._micEnvWritePos - micFrames + micCap) % micCap;
+    const micEnv = this._scratchMicEnv;
+
+    let micSum = 0;
+    let micEnergy = 0;
+    for (let i = 0; i < micFrames; i += 1) {
+      // 2-tap smoothing makes 5 ms frames invariant to sub-frame off-grid lags.
+      const curr = micRing[(micStart + i) % micCap];
+      const prev = i > 0 ? micRing[(micStart + i - 1) % micCap] : curr;
+      const val = 0.5 * (curr + prev);
+      micEnv[i] = val;
+      micSum += val;
+      micEnergy += val * val;
+    }
+
+    const micMean = micSum / micFrames;
+    if (micMean <= 0) return null;
+
+    let micVar = 0;
+    for (let i = 0; i < micFrames; i += 1) {
+      const d = micEnv[i] - micMean;
+      micVar += d * d;
+    }
+    const micStd = Math.sqrt(micVar / micFrames);
+    if (micStd / micMean < ENVELOPE_MODULATION_CV_MIN) {
+      return null;
+    }
+
+    const sysRing = this._systemEnvRing;
+    const sysCap = sysRing.length;
+    const sysEnv = this._scratchSysEnv;
+    const micRms = Math.sqrt(micEnergy / micFrames);
+
     let bestCorr = 0;
     let bestResidualRatio = 1;
     let bestExplainedRatio = 0;
     let bestSystemRms = 0;
 
-    // Only the tail a lag can reach is searched.
-    const systemWindow = systemHistoryWindow.subarray(
-      systemHistoryWindow.length - samples.length - maxLagSamples
-    );
+    for (let lag = 0; lag <= maxLagFrames; lag += 1) {
+      const sysStart = (this._systemEnvWritePos - micFrames - lag + sysCap * 2) % sysCap;
+      let sysSum = 0;
+      let sysEnergy = 0;
+      for (let i = 0; i < micFrames; i += 1) {
+        const curr = sysRing[(sysStart + i) % sysCap];
+        const prev = i > 0 ? sysRing[(sysStart + i - 1) % sysCap] : curr;
+        const val = 0.5 * (curr + prev);
+        sysEnv[i] = val;
+        sysSum += val;
+        sysEnergy += val * val;
+      }
+
+      const sysMean = sysSum / micFrames;
+      if (sysMean <= 0 || sysEnergy <= 0) continue;
+
+      let sysVar = 0;
+      let centeredDot = 0;
+      let rawDot = 0;
+      for (let i = 0; i < micFrames; i += 1) {
+        const dm = micEnv[i] - micMean;
+        const ds = sysEnv[i] - sysMean;
+        sysVar += ds * ds;
+        centeredDot += dm * ds;
+        rawDot += micEnv[i] * sysEnv[i];
+      }
+      if (sysVar <= 0) continue;
+
+      const corr = centeredDot / Math.sqrt(micVar * sysVar);
+      if (corr <= bestCorr) continue;
+
+      const alpha = rawDot / sysEnergy;
+      let uncenteredResidualEnergy = 0;
+      for (let i = 0; i < micFrames; i += 1) {
+        const diff = micEnv[i] - alpha * sysEnv[i];
+        uncenteredResidualEnergy += diff * diff;
+      }
+      const uncenteredResidualRatio = uncenteredResidualEnergy / micEnergy;
+      const centeredResidualRatio = Math.max(0, 1 - corr * corr);
+      const residualRatio = Math.max(centeredResidualRatio, uncenteredResidualRatio);
+      const explainedRatio = Math.max(0, Math.min(1, 1 - residualRatio));
+
+      bestCorr = corr;
+      bestResidualRatio = residualRatio;
+      bestExplainedRatio = explainedRatio;
+      bestSystemRms = Math.sqrt(sysEnergy / micFrames);
+    }
+
+    return {
+      bestCorr,
+      bestResidualRatio,
+      bestExplainedRatio,
+      bestSystemRms,
+      micRms,
+    };
+  }
+
+  _extractSystemPcmWindow(windowLen) {
+    if (this._scratchSystemWindow.length < windowLen) {
+      this._scratchSystemWindow = new Float32Array(windowLen);
+    }
+    const out = this._scratchSystemWindow.subarray(0, windowLen);
+    const ring = this._systemPcmRing;
+    const cap = ring.length;
+    const startIdx = (this._systemPcmWritePos - windowLen + cap * 2) % cap;
+    const firstPart = Math.min(windowLen, cap - startIdx);
+    out.set(ring.subarray(startIdx, startIdx + firstPart), 0);
+    if (firstPart < windowLen) {
+      out.set(ring.subarray(0, windowLen - firstPart), firstPart);
+    }
+    return out;
+  }
+
+  _computeEnergy(samples) {
+    let energy = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      energy += samples[i] * samples[i];
+    }
+    return energy;
+  }
+
+  _correlateRawPcmRing(samples, sampleCount, maxLagSamples) {
+    const micSamples = samples.subarray(0, sampleCount);
+    const energyMic = this._computeEnergy(micSamples);
+    const micRms = Math.sqrt(energyMic / sampleCount);
+
+    let bestCorr = 0;
+    let bestResidualRatio = 1;
+    let bestExplainedRatio = 0;
+    let bestSystemRms = 0;
+
+    const windowLen = Math.min(this._systemPcmCount, sampleCount + maxLagSamples);
+    if (energyMic <= 0 || windowLen < sampleCount) {
+      return { bestCorr, bestResidualRatio, bestExplainedRatio, bestSystemRms, micRms };
+    }
+    const systemWindow = this._extractSystemPcmWindow(windowLen);
 
     // Stage 1: coarse lag search on a 4x-downsampled copy, one step per four
     // samples (0.17 ms), so no delay falls between search points.
-    const micLow = downsample4x(samples);
+    const micLow = downsample4x(micSamples);
     const sysLow = downsample4x(systemWindow);
     const maxLagLow = Math.min(
       Math.floor(maxLagSamples / COARSE_DOWNSAMPLE),
@@ -193,16 +530,16 @@ class MeetingEchoLeakDetector {
       for (let lag = minLag; lag <= maxLag; lag += 1) {
         if (visitedLags.has(lag)) continue;
         visitedLags.add(lag);
-        const start = systemWindow.length - samples.length - lag;
+        const start = systemWindow.length - sampleCount - lag;
         if (start < 0) continue;
 
-        const candidate = systemWindow.subarray(start, start + samples.length);
+        const candidate = systemWindow.subarray(start, start + sampleCount);
         const energySystem = this._computeEnergy(candidate);
         if (energySystem <= 0) continue;
 
         let dot = 0;
-        for (let i = 0; i < samples.length; i += 1) {
-          dot += samples[i] * candidate[i];
+        for (let i = 0; i < sampleCount; i += 1) {
+          dot += micSamples[i] * candidate[i];
         }
 
         const corr = dot / Math.sqrt(energyMic * energySystem);
@@ -210,8 +547,8 @@ class MeetingEchoLeakDetector {
 
         const alpha = dot / energySystem;
         let residualEnergy = 0;
-        for (let i = 0; i < samples.length; i += 1) {
-          const residual = samples[i] - alpha * candidate[i];
+        for (let i = 0; i < sampleCount; i += 1) {
+          const residual = micSamples[i] - alpha * candidate[i];
           residualEnergy += residual * residual;
         }
 
@@ -242,23 +579,19 @@ class MeetingEchoLeakDetector {
       bestExplainedRatio = Math.max(0, Math.min(1, 1 - bestResidualRatio));
       const fullStart = Math.max(
         0,
-        systemWindow.length - samples.length - peak.lagLow * COARSE_DOWNSAMPLE
+        systemWindow.length - sampleCount - peak.lagLow * COARSE_DOWNSAMPLE
       );
-      const fullCandidate = systemWindow.subarray(fullStart, fullStart + samples.length);
+      const fullCandidate = systemWindow.subarray(fullStart, fullStart + sampleCount);
       bestSystemRms = computeRms(fullCandidate);
     }
 
-    analysis.correlation = bestCorr;
-    analysis.residualRatio = bestResidualRatio;
-    analysis.explainedRatio = bestExplainedRatio;
-    analysis.systemRms = bestSystemRms;
-    analysis.micToSystemRatio = bestSystemRms > 0 ? rms / bestSystemRms : null;
-    analysis.state = this._resolveState(analysis);
-
-    this.micHistory.push(analysis);
-    this._trimHistory(timestampMs);
-    analysis.shouldMute = this.shouldMuteMicChunk(analysis, timestampMs);
-    return analysis;
+    return {
+      bestCorr,
+      bestResidualRatio,
+      bestExplainedRatio,
+      bestSystemRms,
+      micRms,
+    };
   }
 
   isMicProbablyRenderBleed(nowMs = Date.now()) {
@@ -492,27 +825,6 @@ class MeetingEchoLeakDetector {
     while (this.micHistory.length > 0 && this.micHistory[0].timestampMs < micCutoff) {
       this.micHistory.shift();
     }
-  }
-
-  _getSystemWindow() {
-    const totalLength = this.systemHistory.reduce((sum, entry) => sum + entry.samples.length, 0);
-    const merged = new Float32Array(totalLength);
-    let offset = 0;
-
-    for (const entry of this.systemHistory) {
-      merged.set(entry.samples, offset);
-      offset += entry.samples.length;
-    }
-
-    return merged;
-  }
-
-  _computeEnergy(samples) {
-    let sumSq = 0;
-    for (let i = 0; i < samples.length; i += 1) {
-      sumSq += samples[i] * samples[i];
-    }
-    return sumSq;
   }
 
   _matchesBleedProfile(entry, correlationGate, residualGate, explainedGate) {

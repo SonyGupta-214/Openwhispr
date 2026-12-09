@@ -4648,7 +4648,31 @@
         "incAria": "Aumenta il numero di partecipanti previsti",
         "decAria": "Diminuisci il numero di partecipanti previsti"
       },
-      "consentNotice": "Ottieni sempre il consenso quando registri altre persone"
+      "consentNotice": "Ottieni sempre il consenso quando registri altre persone",
+      "rosterTitle": "Partecipanti",
+      "unmappedCount": "{{count}} senza nome",
+      "turnCount_one": "{{count}} intervento",
+      "turnCount_other": "{{count}} interventi",
+      "firstAt": "prima volta a {{time}}",
+      "confirmSuggestion": "Conferma {{name}}",
+      "dismissSuggestion": "Ignora suggerimento",
+      "scopeAria": "Applica etichetta partecipante a",
+      "scopeAllTurns": "Tutti i {{count}} interventi",
+      "scopeThisTurn": "Solo questo intervento",
+      "mergeWith": "Unisci con…",
+      "splitTurnAction": "Dividi questo intervento…",
+      "splitShort": "Dividi",
+      "splitTurnTitle": "Dividi intervento",
+      "splitPointLabel": "Dividi dopo",
+      "splitSecondSpeaker": "Secondo partecipante",
+      "splitAssignSecondTo": "Assegna seconda parte a",
+      "splitOtherSpeaker": "Altro…",
+      "splitConfirm": "Dividi",
+      "waitingForSpeakersBeforeSummary": "In attesa delle etichette dei partecipanti prima di generare il riepilogo…",
+      "generateNow": "Genera ora",
+      "summaryOutOfSyncBanner": "Nomi dei partecipanti aggiornati",
+      "updateSummaryAction": "Aggiorna riepilogo",
+      "regenerateSummaryAction": "Rigenera"
     },
     "overview": {
       "subtitle": {

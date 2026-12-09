@@ -1748,6 +1748,50 @@ test("an earlier final cannot finish stop before the trailing commit is acknowle
   }
 });
 
+test("pipelined overlapping turns keep each item_id's own speech_started timestamp", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const OpenAIRealtimeStreaming = (await load()).default;
+  const streaming = new OpenAIRealtimeStreaming();
+  const finals = [];
+  streaming.onFinalTranscript = (_text, startedAt) => finals.push(startedAt);
+
+  // Turn 1 starts at t=1000, commits as item_1; Turn 2 starts at t=3000 BEFORE item_1 finishes.
+  t.mock.timers.setTime(1000);
+  streaming.handleMessage(JSON.stringify({ type: "input_audio_buffer.speech_started" }));
+  streaming.handleMessage(
+    JSON.stringify({ type: "input_audio_buffer.committed", item_id: "item_1" })
+  );
+
+  t.mock.timers.setTime(3000);
+  streaming.handleMessage(
+    JSON.stringify({ type: "input_audio_buffer.speech_started", item_id: "item_2" })
+  );
+  streaming.handleMessage(
+    JSON.stringify({ type: "input_audio_buffer.committed", item_id: "item_2" })
+  );
+
+  // Even when item_2 finishes at t=5000 BEFORE item_1 at t=6000, each keeps its exact start time.
+  t.mock.timers.setTime(5000);
+  streaming.handleMessage(
+    JSON.stringify({
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item_2",
+      transcript: "Second.",
+    })
+  );
+  t.mock.timers.setTime(6000);
+  streaming.handleMessage(
+    JSON.stringify({
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item_1",
+      transcript: "First.",
+    })
+  );
+
+  assert.deepEqual(finals, [3000, 1000]);
+  streaming.cleanup();
+});
+
 test("pipelined turns resolve item_id audio_start_ms and audio_end_ms across capture gaps without clobbering timestamps", async () => {
   const OpenAIRealtimeStreaming = (await load()).default;
   const streaming = new OpenAIRealtimeStreaming();

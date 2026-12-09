@@ -718,3 +718,13 @@ test("without turn_order, a repeated phrase is a new turn and only its formatted
     { text: "Okay.", opts: { replaceText: "okay" } },
   ]);
 });
+
+test("cold-start buffer scales to 3 seconds at 24 kHz meeting sample rate", () => {
+  const streaming = new AssemblyAiStreaming();
+  streaming.sessionSampleRate = 24000;
+  streaming.beginConnecting();
+
+  // 3 seconds at 24 kHz 16-bit PCM = 144,000 bytes = 60 frames of 2400 bytes (50 ms).
+  const held = Array.from({ length: 70 }, () => streaming.sendAudio(Buffer.alloc(2400)));
+  assert.deepEqual(held, [...Array(60).fill(true), ...Array(10).fill(false)]);
+});

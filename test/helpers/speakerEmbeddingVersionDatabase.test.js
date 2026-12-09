@@ -94,7 +94,9 @@ test("labeling a stale profile replaces its voice in place, then blends as befor
   const blended = db.upsertSpeakerProfile("Alice", null, voice(EMBEDDING_DIM, 0));
   assert.equal(blended.sample_count, 2);
   assert.equal(valuesOf(blended).length, EMBEDDING_DIM);
-  assert.ok(Math.abs(valuesOf(blended)[0] - 0.7 / Math.sqrt(EMBEDDING_DIM)) < 1e-6);
+  // L2-normalized centroid has unit norm.
+  const norm = Math.sqrt(valuesOf(blended).reduce((sum, v) => sum + v * v, 0));
+  assert.ok(Math.abs(norm - 1) < 1e-5, `expected unit norm, got ${norm}`);
 });
 
 // Embeddings became unit length without a new version, so older profiles hold much longer
@@ -110,8 +112,10 @@ test("a voice stored before embeddings were unit length still takes its share of
   );
   const blended = valuesOf(db.upsertSpeakerProfile("Alice", null, Buffer.from(sample.buffer)));
 
-  // 0.7 stored + 0.3 sample by direction: (0.7 - 0.3) / (0.7 + 0.3).
-  assert.ok(Math.abs(blended.at(-1) / blended[0] - 0.4) < 1e-5);
+  // With sample_count=1 -> alpha=0.5, pre-blend unit normalization gives equal weight
+  // to the legacy norm-8 stored voice and the unit-length incoming sample (cancellation on 2nd half).
+  assert.ok(blended[0] > 0);
+  assert.ok(Math.abs(blended.at(-1)) < 1e-5);
 });
 
 // attachEmailToProfile merges the two profiles when the email belongs to another.

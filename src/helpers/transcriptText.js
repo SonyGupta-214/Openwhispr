@@ -4,6 +4,7 @@ const MIN_TOKENS_FOR_OVERLAP = 3;
 const MEANINGFUL_TOKEN_COVERAGE_THRESHOLD = 0.55;
 const MEANINGFUL_TOKEN_SEQUENCE_THRESHOLD = 0.55;
 const MIN_MEANINGFUL_TOKENS_FOR_OVERLAP = 4;
+const MIN_SINGLE_TOKEN_CONTAINMENT_LENGTH = 5;
 const MIN_WORDS_FOR_UNFLAGGED_SYSTEM_ECHO = 4;
 const MIN_MEANINGFUL_WORDS_FOR_UNFLAGGED_SYSTEM_ECHO = 2;
 const UNFLAGGED_SYSTEM_ECHO_SEQUENCE_THRESHOLD = 0.8;
@@ -128,15 +129,41 @@ const toMeaningfulTokens = (text) =>
     .filter(Boolean)
     .filter((token) => token.length > 1 && !LOW_SIGNAL_TOKENS.has(token));
 
+const containsTokenSequence = (haystack, needle) => {
+  if (needle.length === 0 || needle.length > haystack.length) return false;
+  if (needle.length === 1) {
+    if (needle[0].length < MIN_SINGLE_TOKEN_CONTAINMENT_LENGTH) return false;
+    if (LOW_SIGNAL_TOKENS.has(needle[0])) return false;
+    return haystack.includes(needle[0]);
+  }
+
+  for (let i = 0; i <= haystack.length - needle.length; i += 1) {
+    let matched = true;
+    for (let j = 0; j < needle.length; j += 1) {
+      if (haystack[i + j] !== needle[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+
+  return false;
+};
+
+const hasTokenSequenceOverlap = (tokensA, tokensB) =>
+  containsTokenSequence(tokensA, tokensB) || containsTokenSequence(tokensB, tokensA);
+
 const transcriptsOverlap = (a, b) => {
   const normalizedA = typeof a === "string" ? normalizeTranscriptText(a) : a;
   const normalizedB = typeof b === "string" ? normalizeTranscriptText(b) : b;
   if (!normalizedA || !normalizedB) return false;
   if (normalizedA === normalizedB) return true;
-  if (normalizedA.includes(normalizedB) || normalizedB.includes(normalizedA)) return true;
 
   const tokensA = normalizedA.split(" ");
   const tokensB = normalizedB.split(" ");
+  if (hasTokenSequenceOverlap(tokensA, tokensB)) return true;
+
   const shorter = Math.min(tokensA.length, tokensB.length);
   if (shorter < MIN_TOKENS_FOR_OVERLAP) return false;
 
@@ -154,7 +181,10 @@ const transcriptsLooselyOverlap = (a, b) => {
   const normalizedB = typeof b === "string" ? normalizeTranscriptText(b) : b;
   if (!normalizedA || !normalizedB) return false;
   if (normalizedA === normalizedB) return true;
-  if (normalizedA.includes(normalizedB) || normalizedB.includes(normalizedA)) return true;
+
+  const rawTokensA = normalizedA.split(" ");
+  const rawTokensB = normalizedB.split(" ");
+  if (hasTokenSequenceOverlap(rawTokensA, rawTokensB)) return true;
 
   const tokensA = toMeaningfulTokens(normalizedA);
   const tokensB = toMeaningfulTokens(normalizedB);

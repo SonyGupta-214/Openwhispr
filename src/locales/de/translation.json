@@ -5230,7 +5230,31 @@
         "incAria": "Erwartete Sprecheranzahl erhöhen",
         "decAria": "Erwartete Sprecheranzahl verringern"
       },
-      "consentNotice": "Hole immer die Zustimmung ein, wenn du andere aufnimmst"
+      "consentNotice": "Hole immer die Zustimmung ein, wenn du andere aufnimmst",
+      "rosterTitle": "Sprecher",
+      "unmappedCount": "{{count}} unbenannt",
+      "turnCount_one": "{{count}} Beitrag",
+      "turnCount_other": "{{count}} Beiträge",
+      "firstAt": "erstmals um {{time}}",
+      "confirmSuggestion": "{{name}} bestätigen",
+      "dismissSuggestion": "Vorschlag verwerfen",
+      "scopeAria": "Sprecherlabel anwenden auf",
+      "scopeAllTurns": "Alle {{count}} Beiträge",
+      "scopeThisTurn": "Nur diesen Beitrag",
+      "mergeWith": "Zusammenführen mit…",
+      "splitTurnAction": "Beitrag teilen…",
+      "splitShort": "Teilen",
+      "splitTurnTitle": "Beitrag teilen",
+      "splitPointLabel": "Teilen nach",
+      "splitSecondSpeaker": "Zweiter Sprecher",
+      "splitAssignSecondTo": "Zweiten Teil zuweisen an",
+      "splitOtherSpeaker": "Andere…",
+      "splitConfirm": "Beitrag teilen",
+      "waitingForSpeakersBeforeSummary": "Warte auf Sprecherlabels vor der Zusammenfassung…",
+      "generateNow": "Jetzt erstellen",
+      "summaryOutOfSyncBanner": "Sprechernamen aktualisiert",
+      "updateSummaryAction": "Zusammenfassung aktualisieren",
+      "regenerateSummaryAction": "Neu erstellen"
     },
     "overview": {
       "subtitle": {

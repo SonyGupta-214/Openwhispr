@@ -4654,7 +4654,31 @@
         "incAria": "Aumentar número esperado de participantes",
         "decAria": "Diminuir número esperado de participantes"
       },
-      "consentNotice": "Sempre obtenha consentimento ao gravar outras pessoas"
+      "consentNotice": "Sempre obtenha consentimento ao gravar outras pessoas",
+      "rosterTitle": "Participantes",
+      "unmappedCount": "{{count}} sem nome",
+      "turnCount_one": "{{count}} fala",
+      "turnCount_other": "{{count}} falas",
+      "firstAt": "primeira vez em {{time}}",
+      "confirmSuggestion": "Confirmar {{name}}",
+      "dismissSuggestion": "Dispensar sugestão",
+      "scopeAria": "Aplicar nome do participante a",
+      "scopeAllTurns": "Todas as {{count}} falas",
+      "scopeThisTurn": "Apenas esta fala",
+      "mergeWith": "Mesclar com…",
+      "splitTurnAction": "Dividir esta fala…",
+      "splitShort": "Dividir",
+      "splitTurnTitle": "Dividir fala",
+      "splitPointLabel": "Dividir após",
+      "splitSecondSpeaker": "Segundo participante",
+      "splitAssignSecondTo": "Atribuir segunda parte a",
+      "splitOtherSpeaker": "Outro…",
+      "splitConfirm": "Dividir",
+      "waitingForSpeakersBeforeSummary": "Aguardando os nomes dos participantes antes de gerar o resumo…",
+      "generateNow": "Gerar agora",
+      "summaryOutOfSyncBanner": "Nomes dos participantes atualizados",
+      "updateSummaryAction": "Atualizar resumo",
+      "regenerateSummaryAction": "Regerar"
     },
     "overview": {
       "subtitle": {

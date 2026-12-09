@@ -4646,7 +4646,31 @@
         "incAria": "增加预计发言人数",
         "decAria": "减少预计发言人数"
       },
-      "consentNotice": "录制他人时请务必征得同意"
+      "consentNotice": "录制他人时请务必征得同意",
+      "rosterTitle": "发言人",
+      "unmappedCount": "{{count}} 位未命名",
+      "turnCount_one": "{{count}} 条发言",
+      "turnCount_other": "{{count}} 条发言",
+      "firstAt": "首次出现于 {{time}}",
+      "confirmSuggestion": "确认 {{name}}",
+      "dismissSuggestion": "忽略建议",
+      "scopeAria": "应用发言人标签范围",
+      "scopeAllTurns": "全部 {{count}} 条发言",
+      "scopeThisTurn": "仅此条发言",
+      "mergeWith": "合并到…",
+      "splitTurnAction": "拆分此条发言…",
+      "splitShort": "拆分",
+      "splitTurnTitle": "拆分发言",
+      "splitPointLabel": "拆分位置",
+      "splitSecondSpeaker": "第二位发言人",
+      "splitAssignSecondTo": "将后半段分配给",
+      "splitOtherSpeaker": "其他…",
+      "splitConfirm": "确认拆分",
+      "waitingForSpeakersBeforeSummary": "正在等待发言人识别完成后生成摘要…",
+      "generateNow": "立即生成",
+      "summaryOutOfSyncBanner": "发言人名称已更新",
+      "updateSummaryAction": "更新摘要",
+      "regenerateSummaryAction": "重新生成"
     },
     "overview": {
       "subtitle": {

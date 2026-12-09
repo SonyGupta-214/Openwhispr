@@ -5230,7 +5230,31 @@
         "incAria": "Increase expected speaker count",
         "decAria": "Decrease expected speaker count"
       },
-      "consentNotice": "Always get consent when recording others"
+      "consentNotice": "Always get consent when recording others",
+      "rosterTitle": "Speakers",
+      "unmappedCount": "{{count}} unnamed",
+      "turnCount_one": "{{count}} turn",
+      "turnCount_other": "{{count}} turns",
+      "firstAt": "first at {{time}}",
+      "confirmSuggestion": "Confirm {{name}}",
+      "dismissSuggestion": "Dismiss suggestion",
+      "scopeAria": "Apply speaker label to",
+      "scopeAllTurns": "All {{count}} turns",
+      "scopeThisTurn": "This turn only",
+      "mergeWith": "Merge with…",
+      "splitTurnAction": "Split this turn…",
+      "splitShort": "Split",
+      "splitTurnTitle": "Split turn",
+      "splitPointLabel": "Split after",
+      "splitSecondSpeaker": "Second speaker",
+      "splitAssignSecondTo": "Assign second part to",
+      "splitOtherSpeaker": "Other…",
+      "splitConfirm": "Split turn",
+      "waitingForSpeakersBeforeSummary": "Waiting for speaker labels before generating summary…",
+      "generateNow": "Generate now",
+      "summaryOutOfSyncBanner": "Speaker names updated",
+      "updateSummaryAction": "Update summary",
+      "regenerateSummaryAction": "Regenerate"
     },
     "overview": {
       "subtitle": {
