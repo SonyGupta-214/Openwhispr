@@ -1,4 +1,5 @@
 import {
+  localModelCoversLanguages,
   preferredEngineForLanguages,
   type LocalEngineAvailability,
 } from '@/services/transcription/localEngine';
@@ -27,41 +28,79 @@ export interface ParakeetNudgeInput {
   >;
 }
 
+function hasCoveringLocalModel(
+  languages: readonly string[],
+  availability: LocalEngineAvailability,
+): boolean {
+  if (availability.whisperDownloaded) return true;
+  if (
+    availability.parakeetSupported &&
+    ((!!availability.ribbon1Downloaded &&
+      localModelCoversLanguages('openwhispr-ribbon-1', languages)) ||
+      (availability.parakeetV3Downloaded && localModelCoversLanguages('parakeet-v3', languages)) ||
+      (availability.parakeetV2Downloaded && localModelCoversLanguages('parakeet-v2', languages)))
+  ) {
+    return true;
+  }
+  return (
+    !!availability.cohereSupported &&
+    !!availability.cohereNanoDownloaded &&
+    localModelCoversLanguages('cohere-transcribe-2.0-nano', languages)
+  );
+}
+
 /**
  * Which one-time Parakeet banner (if any) to show on Home. Pure decision logic — dismissal
- * writes and navigation live in the banner component. Never fires outside private mode, and a
- * completed Parakeet download permanently satisfies the 'faster-model' nudge (the download flow
- * stamps the dismissal flag).
+ * writes and navigation live in the banner component. Never fires outside private mode; dismissal
+ * silences optional speed upgrades when an installed model already covers the user's languages,
+ * but never hides a language-coverage gap.
  */
 export function getParakeetNudge(input: ParakeetNudgeInput): ParakeetNudge | null {
   const { activeMode, languages, deviceLanguages, availability, config } = input;
-  if (activeMode !== 'private' || !availability.parakeetSupported) {
+  if (
+    activeMode !== 'private' ||
+    (!availability.parakeetSupported && !availability.cohereSupported)
+  ) {
     return null;
   }
 
   const preferred = preferredEngineForLanguages(languages);
+  const covered = hasCoveringLocalModel(languages, availability);
 
-  if (preferred.engine === 'parakeet') {
+  if (preferred.engine === 'parakeet' && availability.parakeetSupported) {
+    // Any installed CoreML TDT model covering the languages satisfies the faster-model nudge.
     const downloaded =
-      preferred.version === 'v2'
-        ? availability.parakeetV2Downloaded
-        : availability.parakeetV3Downloaded;
-    if (downloaded || config.parakeetUpgradeNudgeDismissedAt) {
+      preferred.version === 'ribbon-1'
+        ? !!availability.ribbon1Downloaded ||
+          availability.parakeetV3Downloaded ||
+          (availability.parakeetV2Downloaded && localModelCoversLanguages('parakeet-v2', languages))
+        : preferred.version === 'v2'
+          ? availability.parakeetV2Downloaded
+          : availability.parakeetV3Downloaded;
+    if (downloaded || (covered && config.parakeetUpgradeNudgeDismissedAt)) {
       return null;
     }
     return { kind: 'faster-model', suggestedLanguageCode: languages[0] };
   }
 
-  // Selection routes to Whisper ('auto' or a set Parakeet can't cover). Suggest picking a
-  // language when the device's own languages would qualify.
+  if (preferred.engine === 'cohere' && availability.cohereSupported) {
+    if (availability.cohereNanoDownloaded || (covered && config.parakeetUpgradeNudgeDismissedAt)) {
+      return null;
+    }
+    return { kind: 'faster-model', suggestedLanguageCode: languages[0] };
+  }
+
+  // Selection routes to Whisper ('auto' or a set neither Ribbon/Parakeet nor Cohere covers).
+  // Suggest picking a language when the device's own languages would qualify.
   if (config.parakeetAutoLanguageNudgeDismissedAt) {
     return null;
   }
   const devicePreferred = preferredEngineForLanguages(deviceLanguages);
+  const qualifies =
+    (devicePreferred.engine === 'parakeet' && availability.parakeetSupported) ||
+    (devicePreferred.engine === 'cohere' && availability.cohereSupported);
   return {
     kind: 'pick-language',
-    ...(devicePreferred.engine === 'parakeet'
-      ? { suggestedLanguageCode: deviceLanguages[0]?.split('-')[0] }
-      : {}),
+    ...(qualifies ? { suggestedLanguageCode: deviceLanguages[0]?.split('-')[0] } : {}),
   };
 }
