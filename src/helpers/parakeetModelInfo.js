@@ -18,6 +18,14 @@ const COHERE_TRANSCRIBE_MODEL_FILES = [
   "tokens.txt",
 ];
 
+const MODEL_FILES = {
+  "cohere-transcribe": COHERE_TRANSCRIBE_MODEL_FILES,
+  "cohere-transcribe-v2": cohereV2Files,
+  "gigaam-ctc": ["model.int8.onnx", "tokens.txt"],
+  "qwen3-asr": qwenFiles,
+  transducer: TRANSDUCER_MODEL_FILES,
+};
+
 function getModelInfo(modelName) {
   return getRunnableSpeechModel("parakeetModels", modelName) ?? undefined;
 }
@@ -27,7 +35,8 @@ function getModelRuntime(modelName) {
 }
 
 function getModelType(modelName) {
-  return getModelInfo(modelName)?.modelType ?? "transducer";
+  const type = getModelInfo(modelName)?.modelType;
+  return Object.hasOwn(MODEL_FILES, type) ? type : "transducer";
 }
 
 function getSherpaModelType(modelName) {
@@ -45,13 +54,10 @@ function isCohereModelType(modelType) {
 }
 
 function getRequiredModelFiles(modelName) {
-  const modelType = getModelType(modelName);
-  if (modelType === "qwen3-asr") return qwenFiles;
-  if (modelType === "cohere-transcribe-v2") return cohereV2Files;
-  return modelType === "cohere-transcribe" ? COHERE_TRANSCRIBE_MODEL_FILES : TRANSDUCER_MODEL_FILES;
+  return MODEL_FILES[getModelType(modelName)];
 }
 
-// Both providers route to the parakeet/sherpa-onnx stack; only whisper differs.
+// NVIDIA and Cohere selections share the Parakeet manager.
 function isSherpaLocalProvider(provider) {
   return provider === "nvidia" || provider === "cohere";
 }

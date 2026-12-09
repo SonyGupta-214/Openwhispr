@@ -7,6 +7,11 @@ const {
 } = require("./cohereOnnxManifest.cjs");
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const parakeetArtifactKinds = new Map([
+  ["gigaam-ctc", "onnx"],
+  ["qwen3-asr", "checksums"],
+  ["cohere-transcribe-v2", "cohere-onnx-manifest"],
+]);
 
 function listArtifacts(catalog) {
   const artifacts = [];
@@ -34,19 +39,23 @@ function listArtifacts(catalog) {
     ["whisperModels", "whisper"],
     ["parakeetModels", "archive"],
   ])
-    for (const [id, model] of Object.entries(catalog[section] || {}))
+    for (const [id, model] of Object.entries(catalog[section] || {})) {
+      const isCtc = model.modelType === "gigaam-ctc";
       artifacts.push({
         key: `${section}/${id}`,
-        kind:
-          model.modelType === "qwen3-asr"
-            ? "checksums"
-            : model.modelType === "cohere-transcribe-v2"
-              ? "cohere-onnx-manifest"
-              : kind,
+        kind: parakeetArtifactKinds.get(model.modelType) ?? kind,
         url: model.downloadUrl,
         sha256: model.sha256,
         size: model.expectedSizeBytes,
       });
+      if (isCtc)
+        artifacts.push({
+          key: `${section}/${id}#tokens`,
+          kind: "tokens",
+          url: new URL("tokens.txt", model.downloadUrl).href,
+          sha256: model.tokensSha256,
+        });
+    }
   return artifacts;
 }
 
@@ -82,6 +91,16 @@ async function hashDownload(fetch, url, maxBytes, onChunk) {
     onChunk?.(chunk);
   }
   return { sha256: hash.digest("hex"), size };
+}
+
+async function huggingFaceArtifactMetadata(entry, kind, url, fetch) {
+  const size = entry.lfs?.size ?? entry.size;
+  // Hugging Face's Git blobs (such as tokens.txt) have no LFS SHA-256.
+  if (kind === "tokens" && !entry.lfs) {
+    const { sha256 } = await hashDownload(fetch, url.href, size);
+    return { sha256, size };
+  }
+  return { sha256: entry.lfs?.oid, size };
 }
 
 async function checkBundle(artifact, url, fetch, listing, directory) {
@@ -130,6 +149,11 @@ async function checkCohereOnnxBundle(artifact, url, fetch, listing, directory) {
   return total === artifact.size ? [] : [`bundle size is ${total}, catalog says ${artifact.size}`];
 }
 
+const nativeBundleChecks = new Map([
+  ["checksums", checkBundle],
+  ["cohere-onnx-manifest", checkCohereOnnxBundle],
+]);
+
 async function checkHuggingFace(artifact, url, fetch) {
   const [, org, repo, , revision, ...rest] = url.pathname.split("/");
   const file = rest.join("/");
@@ -137,19 +161,18 @@ async function checkHuggingFace(artifact, url, fetch) {
   if (!trustedPublishers.huggingFace.includes(org))
     problems.push(`${org} is not a trusted Hugging Face publisher (registry/trusted-publishers.json)`);
   const directory = rest.slice(0, -1).join("/");
-  const treeUrl = new URL(`https://huggingface.co/api/models/${org}/${repo}/tree/${revision}${directory ? `/${directory}` : ""}`);
-  if (artifact.kind === "checksums" || artifact.kind === "cohere-onnx-manifest")
-    treeUrl.searchParams.set("recursive", "true");
+  const treeUrl = new URL(
+    `https://huggingface.co/api/models/${org}/${repo}/tree/${revision}${directory ? `/${directory}` : ""}`
+  );
+  const checkNativeBundle = nativeBundleChecks.get(artifact.kind);
+  if (checkNativeBundle) treeUrl.searchParams.set("recursive", "true");
   const listing = await readJson(fetch, treeUrl.href);
   const entry = listing?.find((item) => item.path === file);
   if (!entry) return [...problems, `${file} does not exist in ${org}/${repo} at ${revision}`];
-  if (artifact.kind === "checksums") {
-    return [...problems, ...(await checkBundle(artifact, url, fetch, listing, directory))];
+  if (checkNativeBundle) {
+    return [...problems, ...(await checkNativeBundle(artifact, url, fetch, listing, directory))];
   }
-  if (artifact.kind === "cohere-onnx-manifest") {
-    return [...problems, ...(await checkCohereOnnxBundle(artifact, url, fetch, listing, directory))];
-  }
-  const actual = { sha256: entry.lfs?.oid, size: entry.lfs?.size ?? entry.size };
+  const actual = await huggingFaceArtifactMetadata(entry, artifact.kind, url, fetch);
   if (artifact.sha256 && actual.sha256 !== artifact.sha256)
     problems.push(`sha256 is ${actual.sha256 ?? "not published"}, catalog says ${artifact.sha256}`);
   if (artifact.size && actual.size !== artifact.size)

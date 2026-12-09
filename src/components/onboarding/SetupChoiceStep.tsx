@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import {
   AlertCircle,
   BanknoteCheck,
+  Brain,
   ChevronRight,
   GalleryVerticalEnd,
   KeyRound,
@@ -27,7 +28,7 @@ import type { OnboardingSetupMode } from "./flow";
 import { getOnboardingSetupAvailability, hasAvailableOnboardingSetup } from "./setupEligibility";
 import { BrandMark } from "./OnboardingShell";
 import { LocalModelPolicyNotice } from "../ui/LocalModelPolicyNotice";
-import { LOCAL_ASR_ORGANIZATIONS } from "../../helpers/localASROrganization";
+import { getLocalASROrganizations } from "../../helpers/localASROrganization";
 import { getProviderIcon, isMonochromeProvider } from "@/utils/providerIcons";
 import { cn } from "../lib/utils";
 import apiSetupHero from "../../assets/onboarding-api-setup-hero.webp";
@@ -125,7 +126,7 @@ export default function SetupChoiceStep({
   onSelect,
   onRequestAuthentication,
 }: SetupChoiceStepProps) {
-  useRegistryVersion();
+  const registryVersion = useRegistryVersion();
   const { t } = useTranslation();
   const policy = usePolicySnapshot();
   // Unknown counts as supported, or a Parakeet-only policy would flash "unavailable"
@@ -217,32 +218,34 @@ export default function SetupChoiceStep({
           <SetupCard>
             <div className="flex flex-col gap-4">
               <div className="flex items-center justify-between">
-                {/* Frame 2147259034: the local model marks overlap by 8, each on a
-                    1.33px surface ring so the stack reads front-to-back. NVIDIA's
-                    tile is its own green field, so it fills the chip and is clipped
-                    to the circle; the other marks sit inside it, with OpenAI's
-                    inverted onto the dark chip. */}
-                <span className="flex -space-x-2">
-                  {LOCAL_ASR_ORGANIZATIONS.map(({ id }) => (
-                    <span
-                      key={id}
-                      className="flex size-9 items-center justify-center overflow-hidden rounded-full bg-[var(--onboarding-inverse-surface)] ring-[1.33px] ring-[var(--onboarding-surface)]"
-                    >
-                      <img
-                        src={getProviderIcon(id)}
-                        alt=""
-                        aria-hidden="true"
-                        decoding="async"
-                        draggable={false}
-                        className={cn(
-                          id === "nvidia" || id === "openwhispr"
-                            ? "size-full object-cover"
-                            : "size-4",
-                          isMonochromeProvider(id) && "invert dark:invert-0"
+                {/* NVIDIA and OpenWhispr fill their chips. The other marks sit inside them. */}
+                <span className="flex -space-x-2" aria-hidden="true">
+                  {getLocalASROrganizations(registryVersion).map(({ id }) => {
+                    const icon = getProviderIcon(id);
+                    return (
+                      <span
+                        key={id}
+                        className="flex size-9 items-center justify-center overflow-hidden rounded-full bg-[var(--onboarding-inverse-surface)] ring-[1.33px] ring-[var(--onboarding-surface)]"
+                      >
+                        {icon ? (
+                          <img
+                            src={icon}
+                            alt=""
+                            decoding="async"
+                            draggable={false}
+                            className={cn(
+                              id === "nvidia" || id === "openwhispr"
+                                ? "size-full object-cover"
+                                : "size-4",
+                              isMonochromeProvider(id) && "invert dark:invert-0"
+                            )}
+                          />
+                        ) : (
+                          <Brain className="size-4 text-[var(--onboarding-surface)]" />
                         )}
-                      />
-                    </span>
-                  ))}
+                      </span>
+                    );
+                  })}
                 </span>
                 {/* Frame 49: pad 4 9, radius 47, surface-tertiary, 10/140%. */}
                 <span className="rounded-[47px] bg-[var(--onboarding-surface-tertiary)] px-[9px] py-1 text-[10px] leading-[1.4] text-[var(--onboarding-text-primary)]">
@@ -261,8 +264,6 @@ export default function SetupChoiceStep({
                     })}
                   </p>
                 </div>
-                {/* The four marks are the icon-set equivalents of the glyphs the
-                    Figma assets were exported from. */}
                 <ul className="flex flex-col gap-2">
                   <Feature icon={Laptop}>
                     {t("onboarding.rehaul.setupChoice.local.features.device")}
